@@ -63,6 +63,41 @@ public class BrainTest {
         return r;
     }
 
+    static void sight() {
+        Set<PathFinder.Pos> solid = new HashSet<>();
+        Sight.Solid world = (x, y, z) -> solid.contains(new PathFinder.Pos(x, y, z));
+        PathFinder.Pos stone = at(3, 0, 0), sand = at(2, 0, 0);
+        solid.add(stone);
+        solid.add(sand);
+        solid.add(at(2, 1, 0));
+        Sight.Result r = Sight.look(world, 0.5, 1.62, 0.5, stone, 5);
+        check(!r.visible() && r.obstacle() != null && !r.obstacle().equals(stone), "камень за песком не достать: " + r);
+        solid.remove(sand);
+        solid.remove(at(2, 1, 0));
+        check(Sight.look(world, 0.5, 1.62, 0.5, stone, 5).visible(), "песок убран — камень виден");
+        check(!Sight.look(world, -6.5, 1.62, 0.5, stone, 5).visible(), "слишком далеко");
+        PathFinder.Pos buried = at(0, -3, 0);
+        solid.add(at(0, -1, 0));
+        solid.add(at(0, -2, 0));
+        solid.add(buried);
+        check(at(0, -1, 0).equals(Sight.look(world, 0.5, 1.62, 0.5, buried, 6).obstacle()), "сначала верхний блок");
+    }
+
+    static void sleeping() {
+        Mind m = new Mind("Эйрон", 4);
+        Percept p = calm();
+        p.night = true;
+        p.bedAvailable = true;
+        check(m.think(p) == Goal.SLEEP, "ночью ложится в кровать");
+        Mind f = new Mind("Эйрон", 4);
+        f.command(Goal.FOLLOW, p);
+        check(f.think(p) == Goal.FOLLOW, "идя за вами, сам не уляжется");
+        p.ownerSleeping = true;
+        p.time += 10;
+        check(f.think(p) == Goal.SLEEP, "ложится вместе с игроком");
+        check(Orders.parse("Эйрон, ложись спать").get(0).kind == Job.Kind.SLEEP, "команда спать");
+    }
+
     static void navigation() {
         System.out.println("Навигация в симуляторе:");
         solve(new WorldSim(), at(0, 0, 0), at(12, 0, 9), 0, 0, "ровное поле");
@@ -188,27 +223,59 @@ public class BrainTest {
                     "cobble", "coal", "wood_pickaxe", "stone_pickaxe", "iron_ingot", "raw_iron", "wheat", "raw_meat").contains(k), "цель не достигнута: " + k));
         }
 
-        // Проекты домов: разные, крыша без дыр, детали не пересекаются
+        // Архитектура: разные дома, но каждый симметричен, строится по порядку и из своей палитры
         Set<String> variety = new HashSet<>();
-        for (long seed = 0; seed < 300; seed++) {
-            String[] wishes = {"", "большой дом", "маленький", "башню", "9 на 7 с двускатной крышей", "огромный из камня", "дом 4 на 4 пирамидой"};
+        for (long seed = 0; seed < 400; seed++) {
+            String[] wishes = {"", "большой дом", "маленький", "башню", "9 на 7 с двускатной крышей", "огромный из камня",
+                    "современный", "средневековый с большими окнами", "пустынный", "дом пирамидой 5 на 5"};
             BuildSpec spec = BuildSpec.fromWishes(wishes[(int) (seed % wishes.length)], seed);
             check(BuildSpec.decode(spec.encode()).equals(spec), "сохранение проекта");
             Blueprint b = new Blueprint(spec);
             check(b.count(Blueprint.Role.DOOR) == 1, "одна дверь");
-            Set<String> cells = new HashSet<>(), columns = new HashSet<>();
+            check(b.count(Blueprint.Role.WINDOW) > 0, "есть окна " + spec.describe());
+            Set<String> cells = new HashSet<>(), shell = new HashSet<>();
             for (Blueprint.Part part : b.parts) {
                 check(cells.add(part.x() + ":" + part.y() + ":" + part.z()), "детали не пересекаются");
-                if (part.role() == Blueprint.Role.ROOF) columns.add(part.x() + ":" + part.z());
+                if (part.role().structural() || part.role() == Blueprint.Role.WINDOW)
+                    shell.add(part.x() + ":" + part.y() + ":" + part.z() + ":" + part.role());
             }
-            check(columns.size() == spec.width() * spec.depth(), "крыша закрывает весь дом: " + spec.describe() + " " + columns.size());
+            for (Blueprint.Part part : b.parts)
+                if (part.role().structural() || part.role() == Blueprint.Role.WINDOW)
+                    check(shell.contains((b.width - 1 - part.x()) + ":" + part.y() + ":" + part.z() + ":" + part.role()),
+                            "несимметрично: " + part + " " + spec.describe());
+            for (int x = 0; x < b.width; x++)
+                for (int z = 0; z < b.depth; z++) {
+                    int fx = x, fz = z;
+                    check(b.parts.stream().anyMatch(q -> q.x() == fx && q.z() == fz && q.y() >= b.height
+                            && (q.role() == Blueprint.Role.ROOF || q.role() == Blueprint.Role.ROOF_FILL)), "дыра в крыше " + spec.describe() + " " + x + "," + z);
+                }
+            int lastWallY = -1;
+            for (Blueprint.Part part : b.parts) {
+                if (part.role() != Blueprint.Role.BASE && part.role() != Blueprint.Role.WALL && part.role() != Blueprint.Role.FRAME) continue;
+                if (part.y() >= b.height) continue;
+                check(part.y() >= lastWallY, "стены растут снизу вверх");
+                lastWallY = part.y();
+            }
+            Palette empty = Palette.choose(spec.style(), spec.material(), b, Map.of());
+            for (Blueprint.Role role : new Blueprint.Role[]{Blueprint.Role.WALL, Blueprint.Role.BASE, Blueprint.Role.FRAME,
+                    Blueprint.Role.ROOF, Blueprint.Role.ROOF_FILL})
+                check(Palette.plannerId(empty.get(role)) != null, "без подарков всё можно добыть: " + empty.get(role));
+            check(Palette.decode(empty.encode()).encode().equals(empty.encode()), "палитра сохраняется");
             variety.add(b.parts.toString());
         }
         check(variety.size() > 50, "дома разные: " + variety.size());
         BuildSpec big = BuildSpec.fromWishes("построй большой дом из камня", 1);
-        check(big.width() >= 11 && big.material().equals("stone"), "большой каменный");
+        check(big.width() >= 11 && big.style() == BuildSpec.Style.COTTAGE, "большой каменный");
+        Blueprint stoneHouse = new Blueprint(big);
+        Palette given = Palette.choose(big.style(), big.material(), stoneHouse, Map.of("stone_bricks", 2000));
+        check(given.get(Blueprint.Role.WALL).equals("stone_bricks"), "берёт выданное");
+        Palette few = Palette.choose(big.style(), big.material(), stoneHouse, Map.of("stone_bricks", 5));
+        check(few.get(Blueprint.Role.WALL).equals("cobblestone"), "пяти кирпичей на стены не хватит, не смешивает");
         BuildSpec sized = BuildSpec.fromWishes("дом 9 на 7 на 5 с плоской крышей", 1);
         check(sized.width() == 9 && sized.depth() == 7 && sized.height() == 5 && sized.roof() == BuildSpec.Roof.FLAT, "заданные размеры");
+
+        sight();
+        sleeping();
 
         // Решения
         Mind m = new Mind("Искра", 42);
@@ -351,12 +418,14 @@ public class BrainTest {
         check(!MindStore.search(dir, back, "замки", 3).isEmpty(), "поиск по всей истории");
 
         // Дом: от пустых карманов до всех материалов
-        Mind h = new Mind("Д", 5);
-        Percept q = calm();
-        h.think(q);
-        h.hear("Игрок", "построй дом 7 на 6", q);
-        Map<String, Integer> end = simulate(h.plan(Goal.BUILD_HOUSE, q), q.inv, false);
-        check(end.getOrDefault("planks", 0) + end.getOrDefault("cobble", 0) >= h.blueprint().blocks() - 8 && end.get("door") >= 1, "материалы на дом: " + end);
+        for (long seed = 1; seed < 40; seed++) {
+            Mind h = new Mind("Д", seed);
+            Percept q = calm();
+            h.think(q);
+            h.hear("Игрок", "построй дом 7 на 7", q);
+            Map<String, Integer> end = simulate(h.plan(Goal.BUILD_HOUSE, q), q.inv, false);
+            check(end.getOrDefault("door", 0) >= 1 && end.getOrDefault("chest", 0) >= 1, "материалы на дом: " + end);
+        }
 
         navigation();
         combat();

@@ -16,6 +16,7 @@ import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.Blocks;
 import ru.livingmind.brain.Blueprint;
+import ru.livingmind.brain.Palette;
 import ru.livingmind.brain.Percept;
 
 import java.util.Comparator;
@@ -150,18 +151,24 @@ final class Sense {
         BlockPos home = pos(me.mind().memory.fact("home"));
         p.atHome = home != null && me.blockPosition().distSqr(home) <= 12;
 
+        for (int slot = 0; slot < me.inventory.getContainerSize(); slot++) {
+            var stack = me.inventory.getItem(slot);
+            if (!stack.isEmpty()) p.items.merge(Body.path(stack), stack.getCount(), Integer::sum);
+        }
+        p.bedAvailable = me.isSleeping() || me.bed != null || me.body.count("bed") > 0 && home != null;
+        p.ownerSleeping = owner != null && owner.isSleeping();
+
         BlockPos site = pos(me.mind().memory.fact("site"));
         if (site != null && home == null) {
-            p.buildBlocks = 0;
+            p.buildStarted = true;
+            Palette palette = me.mind().palette();
             for (Blueprint.Part part : me.mind().blueprint().parts) {
                 if (!level.getBlockState(site.offset(part.x(), part.y(), part.z())).canBeReplaced()) continue;
-                switch (part.role()) {
-                    case FLOOR, CORNER, WALL, ROOF -> p.buildBlocks++;
-                    case DOOR -> p.buildDoors++;
-                    case WINDOW -> p.buildFences++;
-                    case CHEST -> p.buildChests++;
-                    default -> { }
-                }
+                Blueprint.Role role = part.role();
+                String id = role == Blueprint.Role.DOOR ? "door" : role == Blueprint.Role.WINDOW ? "fence"
+                        : role == Blueprint.Role.CHEST ? "chest"
+                        : role.structural() && !role.optional() ? Palette.plannerId(palette.get(role)) : null;
+                if (id != null) p.buildNeed.merge(id, 1, Integer::sum);
             }
         }
         return p;

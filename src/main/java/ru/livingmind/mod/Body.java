@@ -29,7 +29,8 @@ final class Body {
     static final List<String> IDS = List.of("log", "planks", "stick", "table", "cobble", "coal", "wood_pickaxe",
             "stone_pickaxe", "stone_sword", "door", "fence", "torch", "chest", "food", "furnace", "raw_iron", "iron_ingot",
             "iron_pickaxe", "iron_sword", "iron_chestplate", "iron_leggings", "iron_helmet", "iron_boots",
-            "hoe", "wheat", "seeds", "bread", "raw_meat", "cooked_meat", "axe", "shovel", "shield", "block", "glass", "scaffold");
+            "hoe", "wheat", "seeds", "bread", "raw_meat", "cooked_meat", "axe", "shovel", "shield", "block", "glass", "scaffold",
+            "wstairs", "sstairs", "wool", "bed");
 
     private final CompanionEntity me;
 
@@ -67,6 +68,10 @@ final class Body {
             case "seeds" -> s.is(Items.WHEAT_SEEDS);
             case "bread" -> s.is(Items.BREAD);
             case "axe" -> s.getItem() instanceof AxeItem;
+            case "wstairs" -> s.is(ItemTags.WOODEN_STAIRS);
+            case "sstairs" -> s.is(Items.COBBLESTONE_STAIRS);
+            case "wool" -> s.is(ItemTags.WOOL);
+            case "bed" -> s.is(ItemTags.BEDS);
             case "shovel" -> s.getItem() instanceof ShovelItem;
             case "shield" -> s.is(Items.SHIELD);
             case "block" -> buildingBlock(s);
@@ -140,6 +145,20 @@ final class Body {
     ItemStack find(String id) {
         for (int i = 0; i < me.inventory.getContainerSize(); i++)
             if (matches(id, me.inventory.getItem(i))) return me.inventory.getItem(i);
+        return ItemStack.EMPTY;
+    }
+
+    static String path(ItemStack s) {
+        ResourceLocation key = ForgeRegistries.ITEMS.getKey(s.getItem());
+        return key == null ? "" : key.getPath();
+    }
+
+    /** Ровно этот предмет (а не любой того же вида). */
+    ItemStack findItem(String path) {
+        for (int i = 0; i < me.inventory.getContainerSize(); i++) {
+            ItemStack s = me.inventory.getItem(i);
+            if (!s.isEmpty() && path(s).equals(path)) return s;
+        }
         return ItemStack.EMPTY;
     }
 

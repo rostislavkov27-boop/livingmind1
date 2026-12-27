@@ -6,8 +6,14 @@ import java.util.regex.*;
 
 /** Что именно строить: размеры, форма крыши, окна, материал. */
 public record BuildSpec(int width, int depth, int height, Roof roof, boolean bigWindows, boolean tower,
-                        String material, long seed) {
+                        String material, long seed, Style style) {
     public enum Roof { FLAT, GABLE, PYRAMID }
+    public enum Style {
+        RUSTIC("деревенский"), COTTAGE("каменный коттедж"), MEDIEVAL("средневековый"), NORDIC("северный"),
+        MODERN("современный"), DESERT("пустынный");
+        public final String title;
+        Style(String title) { this.title = title; }
+    }
 
     private static final Pattern SIZE = Pattern.compile("(\\d{1,2})\\s*(?:на|x|х|×)\\s*(\\d{1,2})(?:\\s*(?:на|x|х|×)\\s*(\\d{1,2}))?");
 
@@ -37,7 +43,11 @@ public record BuildSpec(int width, int depth, int height, Roof roof, boolean big
             d = limit(Integer.parseInt(m.group(2)), 4, 17);
             if (m.group(3) != null) h = limit(Integer.parseInt(m.group(3)), 3, 8);
         }
-        Roof roof = Roof.values()[r.nextInt(3)];
+        Style style = has(t, "деревен", "сельск") ? Style.RUSTIC : has(t, "коттедж", "из камн", "каменн") ? Style.COTTAGE
+                : has(t, "средневек", "фахверк") ? Style.MEDIEVAL : has(t, "северн", "викинг", "скандинав") ? Style.NORDIC
+                : has(t, "современ", "модерн") ? Style.MODERN : has(t, "пустын", "песчан") ? Style.DESERT
+                : Style.values()[r.nextInt(4)];
+        Roof roof = style == Style.MODERN || style == Style.DESERT ? Roof.FLAT : r.nextInt(4) == 0 ? Roof.PYRAMID : Roof.GABLE;
         if (has(t, "плоск")) roof = Roof.FLAT;
         else if (has(t, "двускат", "остр", "треуголь")) roof = Roof.GABLE;
         else if (has(t, "пирамид", "шатр", "четырехскат")) roof = Roof.PYRAMID;
@@ -46,21 +56,22 @@ public record BuildSpec(int width, int depth, int height, Roof roof, boolean big
         String material = has(t, "из камн", "каменн", "булыжник") ? "stone"
                 : has(t, "из дерев", "деревянн", "из досок") ? "wood"
                 : has(t, "кирпич") ? "brick" : has(t, "песчаник") ? "sandstone" : "";
-        return new BuildSpec(w, d, h, roof, big, tower, material, seed);
+        return new BuildSpec(w | 1, d | 1, h, roof, big, tower, material, seed, style);
     }
 
     public String encode() {
-        return width + "," + depth + "," + height + "," + roof + "," + bigWindows + "," + tower + "," + material + "," + seed;
+        return width + "," + depth + "," + height + "," + roof + "," + bigWindows + "," + tower + "," + material + "," + seed + "," + style;
     }
 
     public static BuildSpec decode(String s) {
         String[] a = s.split(",", -1);
         return new BuildSpec(Integer.parseInt(a[0]), Integer.parseInt(a[1]), Integer.parseInt(a[2]), Roof.valueOf(a[3]),
-                Boolean.parseBoolean(a[4]), Boolean.parseBoolean(a[5]), a[6], Long.parseLong(a[7]));
+                Boolean.parseBoolean(a[4]), Boolean.parseBoolean(a[5]), a[6], Long.parseLong(a[7]),
+                a.length > 8 ? Style.valueOf(a[8]) : Style.RUSTIC);
     }
 
     public String describe() {
-        return (tower ? "башня " : "дом ") + width + "×" + depth + ", высота стен " + height + ", крыша "
+        return (tower ? "башня " : "дом, стиль " + style.title + ", ") + width + "×" + depth + ", высота стен " + height + ", крыша "
                 + (roof == Roof.FLAT ? "плоская" : roof == Roof.GABLE ? "двускатная" : "пирамидой")
                 + (bigWindows ? ", большие окна" : "")
                 + (material.isEmpty() ? "" : ", материал: " + switch (material) {

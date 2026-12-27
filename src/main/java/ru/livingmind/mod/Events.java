@@ -119,7 +119,7 @@ public final class Events {
                 {"explore", "исследуй"}, {"build", "построй дом"}, {"free", "свободен"}, {"myhome", "это мой дом"},
                 {"guard", "охраняй меня"}, {"wood", "добудь дерева"}, {"stone", "добудь камня"}, {"iron", "добудь железо"},
                 {"farm", "сделай ферму"}, {"cook", "приготовь еду"}, {"food", "дай мне еды"}, {"dance", "потанцуй"},
-                {"plans", "какие планы"}, {"help", "что ты умеешь"}, {"hunt", "добудь еду"}};
+                {"plans", "какие планы"}, {"help", "что ты умеешь"}, {"hunt", "добудь еду"}, {"sleep", "ложись спать"}};
         for (String[] p : phrases)
             root.then(Commands.literal(p[0]).executes(c -> with(c, (player, e) -> e.hear(player, p[1]))));
         root.then(Commands.literal("ai").executes(c -> ai(c, null, ""))

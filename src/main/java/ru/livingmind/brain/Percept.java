@@ -13,7 +13,10 @@ public final class Percept {
     public final Set<String> worn = new HashSet<>();      // надетая броня: helmet, chestplate...
     public final List<String> sees = new ArrayList<>();   // что сейчас видно вокруг
     public final List<String> enemies = new ArrayList<>(); // виды врагов рядом
-    public int armor, buildBlocks = -1;
+    public int armor;
+    public boolean buildStarted, bedAvailable, ownerSleeping;
+    public final Map<String, Integer> items = new HashMap<>();     // точные предметы инвентаря: "oak_planks" -> 64
+    public final Map<String, Integer> buildNeed = new LinkedHashMap<>(); // чего ещё не хватает стройке
     public double weaponDamage = 1;
     public int threats;
     public double threatDistance = 999;

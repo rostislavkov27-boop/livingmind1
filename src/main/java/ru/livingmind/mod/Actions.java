@@ -2,6 +2,11 @@ package ru.livingmind.mod;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.state.properties.BedPart;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.LivingEntity;
@@ -48,6 +53,8 @@ import ru.livingmind.brain.Blueprint;
 import ru.livingmind.brain.Goal;
 import ru.livingmind.brain.Mind;
 import ru.livingmind.brain.PathFinder;
+import ru.livingmind.brain.Palette;
+import ru.livingmind.brain.Sight;
 import ru.livingmind.brain.Planner;
 import ru.livingmind.brain.Words;
 
@@ -96,6 +103,7 @@ final class Actions {
         age = 0;
         me.walker.stop();
         if (me.isUsingItem()) me.stopUsingItem();
+        if (me.isSleeping()) me.stopSleeping();
         if (cracking != null) level().destroyBlockProgress(me.getId(), cracking, -1);
         cracking = null;
     }
@@ -109,7 +117,7 @@ final class Actions {
         }
         String result = task.tick();
         boolean endless = goal == Goal.GUARD || goal == Goal.FOLLOW || goal == Goal.STAY || goal == Goal.REST || goal == Goal.IDLE;
-        if (result == null && !endless && ++age > 2400) result = "это заняло слишком много времени";
+        if (result == null && !endless && !me.isSleeping() && ++age > 2400) result = "это заняло слишком много времени";
         if (result == null) return;
         if (result.equals(PAUSE)) {
             mind().experience.pause(goal.name(), now() + 2400);
@@ -138,6 +146,7 @@ final class Actions {
             case GET_TOOLS, STOCK_WOOD, STOCK_STONE, BUILD_HOUSE, IRON_AGE, COOK, FARM, EQUIP -> fromPlan();
             case GUARD -> new Guard();
             case GIVE -> new Give();
+            case SLEEP -> new Sleep();
         };
     }
 
@@ -243,15 +252,6 @@ final class Actions {
             return natural(p, b) ? PathFinder.Cell.SOLID : PathFinder.Cell.PROTECTED;
         }
 
-        /** Природное можно копать; всё, что похоже на постройку, не трогаем. */
-        private boolean natural(BlockPos p, BlockState b) {
-            if (b.hasBlockEntity()) return false;
-            if (b.getBlock() instanceof LeavesBlock) return !b.getValue(LeavesBlock.PERSISTENT);
-            return b.is(BlockTags.DIRT) || b.is(BlockTags.BASE_STONE_OVERWORLD) || b.is(BlockTags.SAND) || b.is(Blocks.GRAVEL)
-                    || b.is(BlockTags.COAL_ORES) || b.is(BlockTags.IRON_ORES) || b.is(BlockTags.COPPER_ORES)
-                    || b.is(Blocks.SANDSTONE) || b.is(Blocks.SNOW_BLOCK) || b.is(BlockTags.TERRACOTTA) || naturalLog(p);
-        }
-
         @Override
         public double digTicks(int x, int y, int z) {
             BlockPos p = new BlockPos(x, y, z);
@@ -297,6 +297,10 @@ final class Actions {
                 opening.setOpen(me, level(), door, to, true);
             Vec3 c = Vec3.atBottomCenterOf(to);
             double flat = Math.hypot(c.x - me.getX(), c.z - me.getZ());
+            if (step.place() != null && !solid(block(step.place()))) {
+                ItemStack scaffold = me.body.find("scaffold");
+                if (!scaffold.isEmpty() && !holding(scaffold)) return null;
+            }
             if (step.move() == PathFinder.Move.BRIDGE && !solid(block(step.place()))) {
                 if (!putScaffold(block(step.place()))) return "не получилось поставить блок";
                 return null;
@@ -336,6 +340,7 @@ final class Actions {
             ItemStack stack = me.body.find("scaffold");
             if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem item)) return false;
             if (!level().getBlockState(p).canBeReplaced()) return false;
+            equip(stack);
             me.swing(InteractionHand.MAIN_HAND);
             level().setBlock(p, item.getBlock().defaultBlockState(), 3);
             stack.shrink(1);
@@ -510,7 +515,7 @@ final class Actions {
         if (d > 2.3) me.walker.go(target.position(), d > 4);
         else me.walker.stop();
         int cooldown = weapon.getItem() instanceof AxeItem ? 20 : 12;
-        if (d <= 2.8 && now() - lastHit >= cooldown) {
+        if (d <= 2.8 && me.hasLineOfSight(target) && now() - lastHit >= cooldown) {
             shield(false);
             lastHit = now();
             me.swing(InteractionHand.MAIN_HAND);
@@ -673,15 +678,42 @@ final class Actions {
     }
 
     /** Ломает блок постепенно, лучшим инструментом. null = ещё ломаю. */
+    /** Природное можно копать; всё, что похоже на постройку, не трогаем. */
+    private boolean natural(BlockPos p, BlockState b) {
+        if (b.hasBlockEntity()) return false;
+        if (b.getBlock() instanceof LeavesBlock) return !b.getValue(LeavesBlock.PERSISTENT);
+        return b.is(BlockTags.DIRT) || b.is(BlockTags.BASE_STONE_OVERWORLD) || b.is(BlockTags.SAND) || b.is(Blocks.GRAVEL)
+                || b.is(BlockTags.COAL_ORES) || b.is(BlockTags.IRON_ORES) || b.is(BlockTags.COPPER_ORES)
+                || b.is(Blocks.SANDSTONE) || b.is(Blocks.SNOW_BLOCK) || b.is(BlockTags.TERRACOTTA) || naturalLog(p);
+    }
+
+    /** Луч из глаз к видимым граням блока: сквозь другие блоки действовать нельзя. */
+    private Sight.Result sight(BlockPos target) {
+        Vec3 eye = me.getEyePosition();
+        return Sight.look((x, y, z) -> {
+            BlockPos p = new BlockPos(x, y, z);
+            BlockState b = level().getBlockState(p);
+            return !b.isAir() && !b.canBeReplaced() && !b.getShape(level(), p).isEmpty();
+        }, eye.x, eye.y, eye.z, new PathFinder.Pos(target.getX(), target.getY(), target.getZ()), 5.0);
+    }
+
+    /** null — ещё ломаю (в том числе преграду перед целью), "" — цель сломана, иначе причина. */
     private final class Breaker {
         private int progress, aim;
         private BlockPos aimed;
         boolean bareHands;
 
-        String hit(BlockPos pos) {
-            BlockState state = level().getBlockState(pos);
-            if (state.isAir()) return "";
+        String hit(BlockPos wanted) {
+            if (level().getBlockState(wanted).isAir()) return "";
             if (!ForgeEventFactory.getMobGriefingEvent(level(), me)) return "правило mobGriefing запрещает мне ломать блоки";
+            BlockPos pos = wanted.immutable();
+            Sight.Result seen = sight(pos);
+            if (!seen.visible()) {
+                if (seen.obstacle() == null) return "до блока не дотянуться";
+                pos = new BlockPos(seen.obstacle().x(), seen.obstacle().y(), seen.obstacle().z());
+                if (!natural(pos, level().getBlockState(pos))) return "блок закрыт тем, что мне нельзя ломать";
+            }
+            BlockState state = level().getBlockState(pos);
             float hardness = state.getDestroySpeed(level(), pos);
             if (hardness < 0) return "этот блок нельзя сломать";
             ItemStack tool = me.body.bestTool(state);
@@ -692,7 +724,12 @@ final class Actions {
             equip(tool);
             me.walker.stop();
             me.gaze.at(Vec3.atCenterOf(pos), Gaze.WORK, 5);
-            if (!pos.equals(aimed)) { aimed = pos.immutable(); aim = 7; }
+            if (!pos.equals(aimed)) { // новый блок: сначала повернуться к нему
+                if (cracking != null) level().destroyBlockProgress(me.getId(), cracking, -1);
+                aimed = pos;
+                aim = 7;
+                progress = 0;
+            }
             if (aim > 0) { aim--; return null; }
             me.swing(InteractionHand.MAIN_HAND); // игра сама повторяет взмах с правильным ритмом
             cracking = pos;
@@ -706,7 +743,8 @@ final class Actions {
             if (!tool.isEmpty()) tool.hurtAndBreak(1, me, e -> { });
             cracking = null;
             progress = 0;
-            return "";
+            aimed = null;
+            return pos.equals(wanted) ? "" : null;
         }
     }
 
@@ -750,7 +788,12 @@ final class Actions {
                 mover = new Mover();
                 return ++unreachable > 3 ? moved : null;
             }
-            return breaker.hit(target);
+            String r = breaker.hit(target);
+            if (r == null || r.isEmpty()) return r;
+            blacklist.put(target, now() + 6000);
+            target = null;
+            mover = new Mover();
+            return ++unreachable > 3 ? r : null;
         }
     }
 
@@ -796,6 +839,21 @@ final class Actions {
 
     // ---------- Крафт, строительство, склад ----------
 
+    private int handDelay;
+
+    /** Берёт предмет в руку и даёт долю секунды, чтобы это было видно, прежде чем действовать. */
+    private boolean holding(ItemStack stack) {
+        if (!ItemStack.isSameItem(me.getMainHandItem(), stack)) {
+            equip(stack);
+            handDelay = 6;
+        }
+        if (handDelay > 0) {
+            handDelay--;
+            return false;
+        }
+        return true;
+    }
+
     private boolean place(BlockPos pos, BlockState state) {
         if (!level().getBlockState(pos).canBeReplaced()) return false;
         if (state.blocksMotion() && new AABB(pos).intersects(me.getBoundingBox())) return false;
@@ -816,7 +874,7 @@ final class Actions {
             if (recipe.table()) {
                 BlockPos table = Sense.table(me);
                 if (table == null) return placeTable();
-                String moved = mover.go(Vec3.atCenterOf(table), 4.0, 1.0);
+                String moved = mover.go(Vec3.atCenterOf(table), sight(table).visible() ? 4.0 : 1.8, 1.0);
                 if (moved == null || !moved.isEmpty()) return moved;
             }
             if (++wait < 20) return null;
@@ -838,6 +896,7 @@ final class Actions {
                 case "planks" -> Body.variant(me.body.find("log").getItem(), "_log", "_planks");
                 case "door" -> Body.variant(planks, "_planks", "_door");
                 case "fence" -> Body.variant(planks, "_planks", "_fence");
+                case "wstairs" -> Body.variant(planks, "_planks", "_stairs");
                 default -> {
                     String path = switch (step.item()) {
                         case "table" -> "crafting_table";
@@ -845,6 +904,8 @@ final class Actions {
                         case "hoe" -> "wooden_hoe";
                         case "axe" -> "stone_axe";
                         case "shovel" -> "stone_shovel";
+                        case "sstairs" -> "cobblestone_stairs";
+                        case "bed" -> "white_bed";
                         default -> step.item();
                     };
                     yield ForgeRegistries.ITEMS.getValue(new ResourceLocation("minecraft", path));
@@ -860,6 +921,7 @@ final class Actions {
 
     private String placeStation(String id, Block block, String name) {
         if (me.body.find(id).isEmpty()) return "нужен " + name;
+        if (!holding(me.body.find(id))) return null;
         BlockPos c = me.blockPosition();
         for (BlockPos p : BlockPos.betweenClosed(c.offset(-2, -1, -2), c.offset(2, 1, 2)))
             if (level().getBlockState(p.below()).isSolid() && place(p.immutable(), block.defaultBlockState())) {
@@ -880,7 +942,7 @@ final class Actions {
         public String tick() {
             BlockPos furnace = Sense.furnace(me);
             if (furnace == null) return placeStation("furnace", Blocks.FURNACE, "печь");
-            String moved = mover.go(Vec3.atCenterOf(furnace), 4.0, 1.0);
+            String moved = mover.go(Vec3.atCenterOf(furnace), sight(furnace).visible() ? 4.0 : 1.8, 1.0);
             if (moved == null || !moved.isEmpty()) return moved;
             equip(ItemStack.EMPTY);
             me.gaze.at(Vec3.atCenterOf(furnace), Gaze.WORK, 5);
@@ -936,6 +998,10 @@ final class Actions {
             if (target == null) return PAUSE;
             String moved = mover.go(Vec3.atCenterOf(target), 4.0, 0.9);
             if (moved == null || !moved.isEmpty()) return moved;
+            BlockState there = level().getBlockState(target);
+            ItemStack needed = there.is(Blocks.FARMLAND) ? me.body.find("seeds")
+                    : there.is(BlockTags.DIRT) ? me.body.find("hoe") : ItemStack.EMPTY;
+            if (!needed.isEmpty() && !holding(needed)) return null;
             return work(target);
         }
 
@@ -1095,16 +1161,29 @@ final class Actions {
             boolean waiting = false;
             for (Blueprint.Part part : plan.parts) {
                 BlockPos pos = site.offset(part.x(), part.y(), part.z());
-                if (!level().getBlockState(pos).canBeReplaced()) continue;
+                BlockState there = level().getBlockState(pos);
+                // Пол кладётся вместо грунта
+                boolean floor = part.role() == Blueprint.Role.FLOOR && clearable(there);
+                if (!there.canBeReplaced() && !floor) continue;
                 ItemStack stack = material(part.role());
                 if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem item)) {
-                    waiting |= !part.role().optional() && part.role() != Blueprint.Role.FLOOR;
+                    waiting |= !part.role().optional();
                     continue;
                 }
+                if (floor && there.is(item.getBlock())) continue;
+                if (part.role() == Blueprint.Role.TORCH && !item.getBlock().defaultBlockState().canSurvive(level(), pos)) continue;
                 if (!near(pos)) return walkTo(pos);
-                if (beat == 0) me.gaze.at(Vec3.atCenterOf(pos), Gaze.WORK, 8);
-                if (beat != 5) return null;
-                if (build(pos, item.getBlock(), part.role())) stack.shrink(1);
+                if (floor) {
+                    breaker.bareHands = true;
+                    String r = breaker.hit(pos);
+                    return r == null || r.isEmpty() ? null : r;
+                }
+                if (beat == 0) {
+                    equip(stack); // блок виден в руке до того, как появится в мире
+                    me.gaze.at(Vec3.atCenterOf(pos), Gaze.WORK, 8);
+                }
+                if (beat != 5 || !ItemStack.isSameItem(me.getMainHandItem(), stack)) return null;
+                if (build(pos, item.getBlock(), part)) stack.shrink(1);
                 else {
                     // Стою там, где должен быть блок: отойти и вернуться к нему
                     spot = null;
@@ -1116,7 +1195,9 @@ final class Actions {
             if (waiting) return ""; // материалы кончились: планировщик добудет ещё
             BlockPos center = site.offset(plan.width / 2, 0, plan.depth / 2);
             mind().memory.learn("home", Sense.text(center));
-            mind().memory.learn("chest", Sense.text(site.offset(plan.width - 2, 0, plan.depth - 2)));
+            for (Blueprint.Part part : plan.parts)
+                if (part.role() == Blueprint.Role.CHEST)
+                    mind().memory.learn("chest", Sense.text(site.offset(part.x(), part.y(), part.z())));
             mind().memory.remember(now(), "home", "Я построил: " + mind().spec().describe(), 9);
             me.say("Постройка готова: " + mind().spec().describe() + ". Заходи: " + Sense.text(center));
             return "";
@@ -1164,69 +1245,153 @@ final class Actions {
         }
 
         private ItemStack material(Blueprint.Role role) {
+            if (role.structural()) return fromPalette(role);
             return switch (role) {
-                case WALL -> blocks(mind().spec().material());
-                case ROOF -> blocks(mind().spec().material().isEmpty() ? "wood" : mind().spec().material());
-                case CORNER -> me.body.find("log").isEmpty() ? blocks(mind().spec().material()) : me.body.find("log");
-                case FLOOR -> {
-                    ItemStack dirt = me.body.find("scaffold");
-                    yield dirt.isEmpty() ? blocks("") : dirt;
-                }
                 case WINDOW -> me.body.find("glass").isEmpty() ? me.body.find("fence") : me.body.find("glass");
                 case DOOR -> me.body.find("door");
+                case BED -> me.body.find("bed");
                 case TABLE -> me.body.find("table");
                 case CHEST -> me.body.find("chest");
                 case FURNACE -> me.body.find("furnace");
                 case TORCH -> me.body.find("torch");
+                default -> ItemStack.EMPTY;
             };
         }
 
-        /** Блок по пожеланию, а если такого нет — любой выданный строительный; берём тот, которого больше. */
-        private ItemStack blocks(String wish) {
-            ItemStack preferred = ItemStack.EMPTY, any = ItemStack.EMPTY;
-            for (int i = 0; i < me.inventory.getContainerSize(); i++) {
-                ItemStack s = me.inventory.getItem(i);
-                if (!Body.matches("block", s)) continue;
-                var key = ForgeRegistries.ITEMS.getKey(s.getItem());
-                String path = key == null ? "" : key.getPath();
-                boolean fits = switch (wish) {
-                    case "stone" -> path.contains("stone") && !path.contains("sandstone") || path.contains("deepslate");
-                    case "wood" -> path.endsWith("_planks");
-                    case "brick" -> path.contains("brick");
-                    case "sandstone" -> path.contains("sandstone");
-                    default -> false;
-                };
-                if (fits && s.getCount() > preferred.getCount()) preferred = s;
-                if (s.getCount() > any.getCount()) any = s;
+        /** Только материал из палитры; если он кончился, вся роль переходит на замену того же вида. */
+        private ItemStack fromPalette(Blueprint.Role role) {
+            Palette palette = mind().palette();
+            String wanted = palette.get(role);
+            ItemStack stack = me.body.findItem(wanted);
+            if (!stack.isEmpty()) return stack;
+            String kind = Palette.plannerId(wanted);
+            if (kind == null) {
+                change(palette, role, role == Blueprint.Role.ROOF ? "oak_stairs" : role == Blueprint.Role.BASE ? "cobblestone"
+                        : role == Blueprint.Role.FRAME ? "oak_log" : "oak_planks");
+                return ItemStack.EMPTY;
             }
-            return preferred.isEmpty() ? any : preferred;
+            ItemStack other = me.body.find(kind);
+            if (!other.isEmpty()) {
+                change(palette, role, Body.path(other));
+                return other;
+            }
+            return ItemStack.EMPTY;
         }
 
-        private boolean build(BlockPos pos, Block block, Blueprint.Role role) {
-            if (role != Blueprint.Role.DOOR) return place(pos, block.defaultBlockState());
-            BlockState door = block.defaultBlockState().setValue(DoorBlock.FACING, Direction.SOUTH);
-            if (!level().getBlockState(pos.above()).canBeReplaced()) return false;
-            level().setBlock(pos, door.setValue(DoorBlock.HALF, DoubleBlockHalf.LOWER), 2);
-            level().setBlock(pos.above(), door.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER), 3);
-            me.swing(InteractionHand.MAIN_HAND);
-            return true;
+        private void change(Palette palette, Blueprint.Role role, String item) {
+            if (!role.optional()) me.say("Кончился материал «" + Palette.name(palette.get(role)) + "», дальше: " + Palette.name(item) + ".");
+            palette.set(role, item);
+            mind().memory.learn("build.palette", palette.encode());
         }
+
+        private boolean build(BlockPos pos, Block block, Blueprint.Part part) {
+            BlockState state = block.defaultBlockState();
+            if (part.role() == Blueprint.Role.BED) {
+                Direction dir = Direction.SOUTH;
+                if (!level().getBlockState(pos.relative(dir)).canBeReplaced()) return false;
+                setBed(pos, block, dir);
+                return true;
+            }
+            if (part.role() == Blueprint.Role.DOOR) {
+                BlockState door = state.setValue(DoorBlock.FACING, Direction.SOUTH);
+                if (!level().getBlockState(pos.above()).canBeReplaced()) return false;
+                level().setBlock(pos, door.setValue(DoorBlock.HALF, DoubleBlockHalf.LOWER), 2);
+                level().setBlock(pos.above(), door.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER), 3);
+                me.swing(InteractionHand.MAIN_HAND);
+                return true;
+            }
+            if (!part.face().isEmpty() && state.hasProperty(BlockStateProperties.HORIZONTAL_FACING))
+                state = state.setValue(BlockStateProperties.HORIZONTAL_FACING, switch (part.face()) {
+                    case "N" -> Direction.NORTH;
+                    case "S" -> Direction.SOUTH;
+                    case "E" -> Direction.EAST;
+                    default -> Direction.WEST;
+                });
+            return place(pos, state);
+        }
+    }
+
+    private class Sleep implements Task {
+        private Mover mover = new Mover();
+
+        public String tick() {
+            boolean night = level().isNight();
+            if (me.isSleeping()) {
+                if (night) return null;
+                me.stopSleeping();
+                me.say("Доброе утро!");
+                return "";
+            }
+            if (!night) return "днём не спится";
+            BlockPos head = me.findBed();
+            if (head == null) return placeBed();
+            String moved = mover.go(Vec3.atCenterOf(head), 2.2, 1.0);
+            if (moved == null || !moved.isEmpty()) return moved;
+            me.walker.stop();
+            equip(ItemStack.EMPTY);
+            me.startSleeping(head);
+            return null;
+        }
+
+        private String placeBed() {
+            ItemStack bed = me.body.find("bed");
+            BlockPos home = Sense.pos(mind().memory.fact("home"));
+            if (bed.isEmpty() || !(bed.getItem() instanceof BlockItem item)) return "нет свободной кровати (дайте мне кровать или 3 шерсти)";
+            if (home == null) return "мне негде поставить кровать: у меня нет дома";
+            if (me.blockPosition().distSqr(home) > 16) {
+                String r = mover.go(Vec3.atBottomCenterOf(home).add(0, 1.6, 0), 2.5, 1.0);
+                return r == null || r.isEmpty() ? null : r;
+            }
+            BlockPos c = me.blockPosition();
+            for (BlockPos p : BlockPos.betweenClosed(c.offset(-2, 0, -2), c.offset(2, 0, 2)))
+                for (Direction dir : Direction.Plane.HORIZONTAL) {
+                    BlockPos foot = p.immutable(), head = foot.relative(dir);
+                    if (foot.equals(c) || head.equals(c) || !level().getBlockState(foot).canBeReplaced()
+                            || !level().getBlockState(head).canBeReplaced() || !level().getBlockState(foot.below()).isSolid()
+                            || !level().getBlockState(head.below()).isSolid()) continue;
+                    if (!holding(bed)) return null;
+                    setBed(foot, item.getBlock(), dir);
+                    bed.shrink(1);
+                    return null;
+                }
+            return "дома нет места для кровати";
+        }
+    }
+
+    private void setBed(BlockPos foot, Block block, Direction dir) {
+        BlockState state = block.defaultBlockState().setValue(BedBlock.FACING, dir);
+        me.swing(InteractionHand.MAIN_HAND);
+        level().setBlock(foot, state.setValue(BedBlock.PART, BedPart.FOOT), 2);
+        level().setBlock(foot.relative(dir), state.setValue(BedBlock.PART, BedPart.HEAD), 3);
     }
 
     private class Store implements Task {
         private final Mover mover = new Mover();
+        private int open;
         public String tick() {
             BlockPos pos = Sense.pos(mind().memory.fact("chest"));
             if (pos == null) return "у меня нет сундука";
-            String moved = mover.go(Vec3.atCenterOf(pos), 3.5, 1.0);
+            String moved = mover.go(Vec3.atCenterOf(pos), sight(pos).visible() ? 3.5 : 1.8, 1.0);
             if (moved == null || !moved.isEmpty()) return moved;
             if (!(level().getBlockEntity(pos) instanceof ChestBlockEntity chest)) {
                 mind().memory.forget("chest");
                 return "мой сундук пропал";
             }
+            if (open == 0) {
+                me.gaze.at(Vec3.atCenterOf(pos), Gaze.WORK, 25);
+                me.swing(InteractionHand.MAIN_HAND);
+                lid(pos, true);
+            }
+            if (++open < 20) return null;
             boolean stored = store(chest, "log", 24);
             stored |= store(chest, "cobble", 40);
+            lid(pos, false);
             return stored ? "" : "сундук полон";
+        }
+
+        private void lid(BlockPos pos, boolean up) {
+            level().blockEvent(pos, level().getBlockState(pos).getBlock(), 1, up ? 1 : 0);
+            level().playSound(null, pos, up ? SoundEvents.CHEST_OPEN : SoundEvents.CHEST_CLOSE, SoundSource.BLOCKS, 0.5f, 1f);
         }
 
         private boolean store(ChestBlockEntity chest, String id, int keep) {

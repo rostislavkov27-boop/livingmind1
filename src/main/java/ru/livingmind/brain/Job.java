@@ -2,7 +2,7 @@ package ru.livingmind.brain;
 
 /** Один шаг поручения. base — сколько предметов было в начале (для проверки результата). */
 public final class Job {
-    public enum Kind { EQUIP, WOOD, STONE, IRON, HUNT, COOK, BUILD, GIVE, FARM, FOLLOW, STAY, COME, GUARD, EXPLORE }
+    public enum Kind { EQUIP, WOOD, STONE, IRON, HUNT, COOK, BUILD, GIVE, FARM, FOLLOW, STAY, COME, GUARD, EXPLORE, SLEEP }
 
     public final Kind kind;
     public final String target;
@@ -21,6 +21,7 @@ public final class Job {
             case IRON -> Goal.IRON_AGE; case HUNT -> Goal.HUNT; case COOK -> Goal.COOK; case BUILD -> Goal.BUILD_HOUSE;
             case GIVE -> Goal.GIVE; case FARM -> Goal.FARM; case FOLLOW -> Goal.FOLLOW; case STAY -> Goal.STAY;
             case COME -> Goal.COME; case GUARD -> Goal.GUARD; case EXPLORE -> Goal.EXPLORE;
+            case SLEEP -> Goal.SLEEP;
         };
     }
 
@@ -40,6 +41,7 @@ public final class Job {
             case COME -> "подойти к тебе";
             case GUARD -> "охранять тебя";
             case EXPLORE -> "разведать местность";
+            case SLEEP -> "лечь спать";
         };
     }
 }

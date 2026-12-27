@@ -60,7 +60,7 @@ public final class Mind {
     private DecisionEngine.Option commit(List<DecisionEngine.Option> ranking, Percept p) {
         DecisionEngine.Option top = ranking.get(0);
         Goal t = top.goal();
-        if (t == current || t == Goal.FLEE || t == Goal.FIGHT || t == Goal.EAT || t == order) return top;
+        if (t == current || t == Goal.FLEE || t == Goal.FIGHT || t == Goal.EAT || t == Goal.SLEEP || t == order) return top;
         long hold = current == Goal.IDLE ? 100 : 300;
         if (p.time - since >= hold) return top;
         for (DecisionEngine.Option o : ranking)
@@ -155,11 +155,20 @@ public final class Mind {
             String mine = wishes.contains("рядом со мной") ? p.playerPosition : memory.fact("playerHome");
             if (mine != null) memory.learn("buildAnchor", mine);
         }
+        memory.forget("cleared");
         BuildSpec spec = BuildSpec.fromWishes(wishes, seed * 31 + p.time);
         memory.learn("build.spec", spec.encode());
-        int need = blueprint().blocks(), have = p.count("block");
-        return "построить: " + spec.describe() + ". Нужно около " + need + " блоков, у меня " + have
-                + (have >= need ? "" : ", остальное добуду");
+        Blueprint plan = blueprint();
+        Palette palette = Palette.choose(spec.style(), spec.material(), plan, p.items);
+        memory.learn("build.palette", palette.encode());
+        return "построить: " + spec.describe() + " (" + palette.describe() + "), блоков корпуса около " + plan.blocks();
+    }
+
+    public Palette palette() {
+        String s = memory.fact("build.palette");
+        if (s != null) return Palette.decode(s);
+        BuildSpec spec = spec();
+        return Palette.choose(spec.style(), spec.material(), blueprint(), Map.of());
     }
 
     private void activate(Percept p) {
@@ -167,7 +176,7 @@ public final class Mind {
         if (j == null) { order = null; return; }
         order = j.goal();
         experience.pause(order.name(), 0);
-        if (j.base < 0) j.base = p.count(j.target);
+        if (j.base < 0) j.base = j.kind == Job.Kind.SLEEP ? (p.night ? 1 : -1) : p.count(j.target);
         if (j.kind == Job.Kind.EXPLORE || j.kind == Job.Kind.FARM) orderUntil = p.time + 3600;
         if (j.kind == Job.Kind.WOOD || j.kind == Job.Kind.STONE) orderTarget = j.base + j.count;
         if (j.kind == Job.Kind.GIVE) giveWhat = j.target;
@@ -183,6 +192,7 @@ public final class Mind {
             case COOK -> p.count("raw_meat") == 0;
             case BUILD -> memory.fact("home") != null;
             case EXPLORE, FARM -> p.time > orderUntil;
+            case SLEEP -> j.base > 0 && !p.night;
             default -> false;
         };
     }
@@ -245,19 +255,23 @@ public final class Mind {
             case STOCK_STONE -> want.put("cobble", order == g ? orderTarget : 24);
             case BUILD_HOUSE -> {
                 Blueprint b = blueprint();
-                boolean started = p.buildBlocks >= 0;
-                int blocks = started ? p.buildBlocks : b.blocks();
-                int doors = started ? p.buildDoors : 1;
-                int fences = started ? p.buildFences : (int) b.count(Blueprint.Role.WINDOW);
-                int chests = started ? p.buildChests : 1;
-                if (chests > 0 && p.count("chest") < chests) want.put("chest", chests);
-                if (fences > p.count("glass") && fences > p.count("fence")) want.put("fence", fences);
-                if (doors > 0) want.put("door", doors);
-                int missing = blocks - p.count("block");
-                if (missing > 0) {
-                    // Чего нет из выданного, добываем сами: камень или доски по пожеланию
-                    String kind = spec().material().equals("stone") ? "cobble" : "planks";
-                    want.put(kind, p.count(kind) + missing);
+                Map<String, Integer> need = new LinkedHashMap<>(p.buildNeed);
+                if (!p.buildStarted) {
+                    Palette palette = palette();
+                    for (Blueprint.Part part : b.parts) {
+                        Blueprint.Role role = part.role();
+                        String id = role == Blueprint.Role.DOOR ? "door" : role == Blueprint.Role.WINDOW ? "fence"
+                                : role == Blueprint.Role.CHEST ? "chest"
+                                : role.structural() && !role.optional() ? Palette.plannerId(palette.get(role)) : null;
+                        if (id != null) need.merge(id, 1, Integer::sum);
+                    }
+                }
+                if (p.count("wool") >= 3 && p.count("bed") == 0 && b.count(Blueprint.Role.BED) > 0) want.put("bed", 1);
+                // Сначала изделия из досок и камня, потом сами доски и камень
+                for (String id : new String[]{"chest", "fence", "door", "wstairs", "sstairs", "log", "cobble", "planks"}) {
+                    int n = need.getOrDefault(id, 0);
+                    if (id.equals("fence") && p.count("glass") >= n) n = 0;
+                    if (n > 0) want.put(id, n);
                 }
                 if (p.count("axe") == 0 && p.count("cobble") >= 3) want.put("axe", 1);
             }
@@ -578,6 +592,9 @@ public final class Mind {
         mind.memory.load((Map<?, ?>) m.get("memory"));
         mind.experience.load((Map<?, ?>) m.get("experience"));
         mind.relationship.load((Map<?, ?>) m.get("relationship"));
+        // Недостроенный дом по старому проекту не совмещается с новым: участок выбираем заново
+        if (mind.memory.fact("build.spec") != null && mind.memory.fact("build.palette") == null && mind.memory.fact("home") == null)
+            mind.memory.forget("site");
         return mind;
     }
 }

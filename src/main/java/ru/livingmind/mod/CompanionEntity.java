@@ -20,6 +20,8 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.BedBlock;
+import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -62,6 +64,7 @@ public class CompanionEntity extends PathfinderMob {
     private final ReplyQueue<String> outbox = new ReplyQueue<>();
     Player viewer; // кто сейчас смотрит окно компаньона
     private boolean ownerWasFar, wasRaining;
+    BlockPos bed; // ближайшая свободная кровать
     int hunger = 20;
     boolean enabled = true;
     UUID ownerId;
@@ -271,6 +274,18 @@ public class CompanionEntity extends PathfinderMob {
         setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
     }
 
+    /** Свободная кровать поблизости (координата изголовья) или null. */
+    BlockPos findBed() {
+        BlockPos c = blockPosition(), best = null;
+        for (BlockPos p : BlockPos.betweenClosed(c.offset(-16, -3, -16), c.offset(16, 3, 16))) {
+            BlockState s = level().getBlockState(p);
+            if (s.getBlock() instanceof BedBlock && s.getValue(BedBlock.PART) == BedPart.HEAD && !s.getValue(BedBlock.OCCUPIED)
+                    && (best == null || p.distSqr(c) < best.distSqr(c))) best = p.immutable();
+        }
+        bed = best;
+        return best;
+    }
+
     private void gestures() {
         if (mind().gesture != null) {
             gesture = mind().gesture;
@@ -312,7 +327,8 @@ public class CompanionEntity extends PathfinderMob {
             if (viewer != null && (viewer.isRemoved() || !(viewer.containerMenu instanceof CompanionMenu))) viewer = null;
             body.tick();
             keepChunkLoaded();
-            gestures();
+            if (tickCount % 100 == 2 && !isSleeping()) findBed();
+            if (!isSleeping()) gestures();
             if (!enabled) {
                 walker.stop();
                 return;
@@ -339,13 +355,13 @@ public class CompanionEntity extends PathfinderMob {
             } else {
                 actions.tick();
             }
-            if (tickCount % 10 == 4) awareness();
+            if (tickCount % 10 == 4 && !isSleeping()) awareness();
             if (tickCount % 20 == 7) syncHand();
-            gaze.tick();
+            if (!isSleeping()) gaze.tick();
             if (tickCount % 200 == 5) Sense.observe(this);
             if (tickCount % 40 == 3) {
                 socialize();
-                lightUp();
+                if (!isSleeping()) lightUp();
             }
         } catch (RuntimeException e) {
             // Ошибка ИИ не должна ронять сервер: отключаем компаньона и пишем в лог

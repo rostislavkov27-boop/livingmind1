@@ -29,6 +29,9 @@ public final class Planner {
         recipe("axe", 1, true, "cobble", 3, "stick", 2);
         recipe("shovel", 1, true, "cobble", 1, "stick", 2);
         recipe("shield", 1, true, "planks", 6, "iron_ingot", 1);
+        recipe("wstairs", 4, true, "planks", 6);
+        recipe("sstairs", 4, true, "cobble", 6);
+        recipe("bed", 1, true, "wool", 3, "planks", 3);
         recipe("door", 3, true, "planks", 6);
         recipe("fence", 3, true, "planks", 4, "stick", 2);
         recipe("chest", 1, true, "planks", 8);

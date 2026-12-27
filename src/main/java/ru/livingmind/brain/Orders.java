@@ -32,6 +32,10 @@ public final class Orders {
         List<Job> out = new ArrayList<>();
         String beast = animal(t);
         if (has(t, " не ", "почему", "зачем", "где ", "помнишь", "расскажи", "что ты ", "?")) return out;
+        if (has(t, "ложись спать", "иди спать", "поспи", "ляг спать", "ложимся спать")) {
+            out.add(new Job(Job.Kind.SLEEP, "", 1));
+            return out;
+        }
         boolean kill = has(t, "убей", "убить", "заруби", "забей", "поохот", "охоть", "kill", "hunt");
         if (kill && !beast.isEmpty()) out.add(new Job(Job.Kind.HUNT, beast, number(t, 1)));
         else if (has(t, "добудь еду", "добудь еды", "добыть еду", "найди еду", "найди еды", "достань еду", "принеси еду",

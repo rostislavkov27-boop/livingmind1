@@ -19,6 +19,11 @@ final class DecisionEngine {
             else if (p.threatDistance < 9 || (m.current == Goal.FIGHT && p.threatDistance < 13))
                 o.add(new Option(Goal.FIGHT, 90, "враг рядом, и я справлюсь"));
         }
+        // Сон: вместе с игроком или самостоятельно ночью, когда нет поручений и врагов
+        if (p.night && p.bedAvailable && p.threats == 0 && !m.experience.blocked(Goal.SLEEP.name(), p.time)) {
+            if (p.ownerSleeping && m.order != Goal.GUARD) o.add(new Option(Goal.SLEEP, 96, "ты лёг спать, и я тоже"));
+            else if (m.autonomy && m.order == null) o.add(new Option(Goal.SLEEP, 78, "ночь, а кровать рядом"));
+        }
         if (p.count("food") > 0 && (p.hunger <= 14 || (p.health < p.maxHealth && p.hunger < 18)))
             o.add(new Option(Goal.EAT, 85, "пора подкрепиться"));
 
